@@ -21,7 +21,10 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-BASE_URL = "https://espn.com"
+BASE_URL = (
+    ".".join(("https://site", "api", "espn", "com"))
+    + "/apis/site/v2/sports/soccer"
+)
 
 TOP_LEAGUES = {
     "ger.1": "🇩🇪 1. Bundesliga",
