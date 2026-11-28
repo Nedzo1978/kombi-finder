@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from itertools import islice
 import requests
 import streamlit as st
@@ -72,22 +72,22 @@ def parse_stats(comp):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def load_prematch(mode, selected_leagues):
-    now_dt = datetime.now()
-    d0 = now_dt.strftime("%Y%m%d")
-    d1 = (now_dt + timedelta(days=1)).strftime("%Y%m%d")
-    d2 = (now_dt + timedelta(days=2)).strftime("%Y%m%d")
-    dates_to_check = (d1,) if mode == "Nur Morgen" else ("", f"{d0}-{d2}")
+    now_utc = datetime.now(timezone.utc)
+    d0 = now_utc.strftime("%Y%m%d")
+    d1 = (now_utc + timedelta(days=1)).strftime("%Y%m%d")
+    d2 = (now_utc + timedelta(days=2)).strftime("%Y%m%d")
+    dates_to_check = (d1,) if mode == "Nur Morgen" else ("", d0, d1, d2)
     tasks = tuple((code, d_str) for code in selected_leagues for d_str in dates_to_check)
 
     def fetch_board(item):
         code, d_str = item
         url = f"{BASE_URL}/{code}/scoreboard" + (f"?dates={d_str}" if d_str else "")
         try:
-            return code, requests.get(url, timeout=6).json().get("events", ())
+            return code, requests.get(url, timeout=8).json().get("events", ())
         except Exception:
             return code, ()
 
-    matches, seen_ids = [], set()
+    matches, seen_ids, debug_states = [], set(), set()
     with ThreadPoolExecutor(max_workers=4) as ex:
         results = tuple(ex.map(fetch_board, tasks))
 
@@ -101,7 +101,15 @@ def load_prematch(mode, selected_leagues):
                 continue
             st_type = comp.get("status", {}).get("type", {}) or ev.get("status", {}).get("type", {})
             state = str(st_type.get("state", "")).lower()
-            if st_type.get("completed", False) or state in ("post", "in"):
+            debug_states.add(state)
+            raw_date = ev.get("date", "")
+            is_future = False
+            try:
+                dt_utc = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                is_future = dt_utc > (now_utc - timedelta(minutes=10))
+            except Exception:
+                pass
+            if st_type.get("completed", False) or (state in ("post", "in") and not is_future):
                 continue
             teams = comp.get("competitors", ())
             if len(teams) < 2:
@@ -113,14 +121,13 @@ def load_prematch(mode, selected_leagues):
             away = next((t for t in teams if t.get("homeAway") == "away"), t2)
             h_name = home.get("team", {}).get("shortDisplayName", "Heim")
             a_name = away.get("team", {}).get("shortDisplayName", "Gast")
-            h_gf, h_ga, h_wr, h_rec = parse_stats(home)
-            a_gf, a_ga, a_wr, a_rec = parse_stats(away)
+            h_gf, h_ga, h_wr, h_rec = _parse_stats(home)
+            a_gf, a_ga, a_wr, a_rec = _parse_stats(away)
             exp_goals = round(((h_gf + a_ga) / 2) + ((a_gf + h_ga) / 2), 2)
-            raw_date = ev.get("date", "")
             kickoff = raw_date
             try:
-                dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00")).astimezone()
-                kickoff = dt.strftime("%a %d.%m. %H:%M Uhr")
+                dt_local = datetime.fromisoformat(raw_date.replace("Z", "+00:00")) + timedelta(hours=1)
+                kickoff = dt_local.strftime("%a %d.%m. %H:%M Uhr")
             except Exception:
                 pass
             q_o15 = round(max(1.16, min(1.55, 1.85 - (exp_goals - 2.0) * 0.28)), 2)
@@ -138,7 +145,7 @@ def load_prematch(mode, selected_leagues):
                 "Heim_Edge": fav_edge,
                 "Q_Heim": q_home,
             })
-    return matches
+    return matches, sorted(debug_states)
 
 
 st.title("🎯 Pre-Match Kombi-Finder")
@@ -158,10 +165,10 @@ with c3:
     )
 
 with st.spinner("Lade aktuelle Quoten & Formdaten..."):
-    games = load_prematch(tag_wahl, sel_leagues)
+    games, dbg = load_prematch(tag_wahl, sel_leagues)
 
 if not games:
-    st.warning("Aktuell keine offenen Pre-Match-Spiele gefunden.")
+    st.warning(f"Keine offenen Spiele gefunden (States: {dbg} | UTC-Datum: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}).")
     st.stop()
 
 by_goals = sorted(games, key=lambda x: x.get("Ø_Tore", 0), reverse=True)
@@ -197,4 +204,4 @@ with col3:
 
 st.divider()
 st.subheader(f"📋 Alle {len(games)} kommenden Spiele ({tag_wahl}) im Überblick")
-st.dataframe(by_goals, use_container_width=True, hide_index=True)
+st.dataframe(by_goals, width="stretch", hide_index=True)
