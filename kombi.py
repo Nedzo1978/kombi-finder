@@ -124,8 +124,8 @@ def load_prematch(mode, selected_leagues):
             away = next((t for t in teams if t.get("homeAway") == "away"), t2)
             h_name = home.get("team", {}).get("shortDisplayName", "Heim")
             a_name = away.get("team", {}).get("shortDisplayName", "Gast")
-            h_gf, h_ga, h_wr, h_rec = _parse_stats(home)
-            a_gf, a_ga, a_wr, a_rec = _parse_stats(away)
+            h_gf, h_ga, h_wr, h_rec = parse_stats(home)
+            a_gf, a_ga, a_wr, a_rec = parse_stats(away)
             exp_goals = round(((h_gf + a_ga) / 2) + ((a_gf + h_ga) / 2), 2)
             kickoff = raw_date
             try:
