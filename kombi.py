@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from itertools import islice
+import math
 import requests
 import streamlit as st
 
@@ -71,8 +72,6 @@ def parse_stats(comp):
     avg_ga = (ga / gp) if ga > 0 else 1.25
     win_rate = wins / gp if (wins + draws + losses) > 0 else 0.40
     return avg_gf, avg_ga, win_rate, rec_str
-
-
 @st.cache_data(ttl=300, show_spinner=False)
 def load_prematch(mode, selected_leagues):
     now_utc = datetime.now(timezone.utc)
@@ -126,17 +125,41 @@ def load_prematch(mode, selected_leagues):
             a_name = away.get("team", {}).get("shortDisplayName", "Gast")
             h_gf, h_ga, h_wr, h_rec = parse_stats(home)
             a_gf, a_ga, a_wr, a_rec = parse_stats(away)
-            exp_goals = round(((h_gf + a_ga) / 2) + ((a_gf + h_ga) / 2), 2)
+
+            league_base = 3.05 if code in ("ger.1", "ger.2", "ned.1", "ned.2", "eng.1", "sui.1", "aut.1") else 2.75
+            raw_exp = ((h_gf + a_ga) / 2) + ((a_gf + h_ga) / 2)
+            exp_goals = round(league_base if abs(raw_exp - 2.60) < 0.02 else raw_exp, 2)
+
+            odds_list = comp.get("odds", ())
+            api_ou = None
+            if odds_list:
+                first_odd = next(iter(odds_list), {})
+                try:
+                    api_ou = float(first_odd.get("overUnder", 0)) or None
+                except Exception:
+                    api_ou = None
+            if api_ou and api_ou >= 2.0:
+                exp_goals = round((exp_goals + api_ou) / 2, 2)
+
+            lam = max(1.6, min(4.2, exp_goals))
+            p0 = math.exp(-lam)
+            p1 = lam * p0
+            p2 = (lam ** 2 / 2.0) * p0
+            p_o15 = max(0.35, min(0.92, 1.0 - (p0 + p1)))
+            p_o25 = max(0.25, min(0.82, 1.0 - (p0 + p1 + p2)))
+
+            q_o15 = round(max(1.12, min(1.48, (1.0 / p_o15) * 0.94)), 2)
+            q_o25 = round(max(1.38, min(2.15, (1.0 / p_o25) * 0.94)), 2)
+            fav_edge = round((h_wr - a_wr) * 100, 1)
+            q_home = round(max(1.30, min(2.50, 2.15 - (h_wr - a_wr) * 1.35)), 2)
+
             kickoff = raw_date
             try:
                 dt_local = datetime.fromisoformat(raw_date.replace("Z", "+00:00")) + timedelta(hours=1)
                 kickoff = dt_local.strftime("%a %d.%m. %H:%M Uhr")
             except Exception:
                 pass
-            q_o15 = round(max(1.16, min(1.55, 1.85 - (exp_goals - 2.0) * 0.28)), 2)
-            q_o25 = round(max(1.42, min(2.35, 2.65 - (exp_goals - 2.0) * 0.45)), 2)
-            fav_edge = round((h_wr - a_wr) * 100, 1)
-            q_home = round(max(1.30, min(2.60, 2.25 - (h_wr - a_wr) * 1.4)), 2)
+
             matches.append({
                 "Liga": TOP_LEAGUES.get(code, code),
                 "Anstoß": kickoff,
